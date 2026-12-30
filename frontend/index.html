@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>送货单智能对账工作台</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261230" />
+</head>
+<body>
+  <!-- 全窗口拖拽投放遮罩（仅拖入文件时浮现，平时不占空间） -->
+  <div id="windowDropOverlay" class="window-drop-overlay" hidden>
+    <div class="window-drop-box">
+      <div class="window-drop-title">松开鼠标即可批量上传并自动核账</div>
+      <div class="window-drop-sub">支持 JPG / PNG / WEBP / BMP / TIFF 多张并发识别</div>
+    </div>
+  </div>
+
+  <!-- ======================= 视图 1：主列表与查账看板 ======================= -->
+  <div id="listView" class="page-shell">
+    <!-- 紧凑单行顶栏 -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-logo" aria-hidden="true">账</span>
+        <h1 class="brand-title">送货单智能对账工作台</h1>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="export-filter-check">
+          <input type="checkbox" id="onlyConfirmedCheck" />
+          <span>仅导已通过</span>
+        </label>
+        <button type="button" id="exportExcelBtn" class="btn btn-secondary">
+          导出 Excel
+        </button>
+        <button type="button" id="uploadTriggerBtn" class="btn btn-primary">
+          + 上传送货单
+        </button>
+        <input
+          type="file"
+          id="fileInput"
+          accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,image/*"
+          multiple
+          hidden
+        />
+      </div>
+    </header>
+
+    <main class="main-container">
+      <!-- 极简紧凑上传提示条 / 识别进度条 / 批次结果条 -->
+      <section class="upload-strip-wrap" aria-label="单据上传状态区">
+        <div id="compactDropStrip" class="compact-drop-strip" tabindex="0" role="button">
+          <span class="drop-strip-icon">+</span>
+          <span>将送货单图片拖入页面任意位置，或 <b>点击此处选择图片</b> 批量自动核账</span>
+          <span class="drop-strip-formats">JPG · PNG · WEBP · TIFF</span>
+        </div>
+
+        <div id="uploadLoadingBar" class="upload-loading-bar" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <div class="upload-loading-copy">
+            <span id="uploadProgressTitle" class="loading-title">正在识别并核对账目，请稍候…</span>
+            <span class="loading-sub">支持多张并发处理，单张约需 7~15 秒</span>
+          </div>
+        </div>
+
+        <div id="uploadResultBanner" class="batch-result-banner" hidden>
+          <div class="batch-result-header">
+            <span id="uploadResultSummary" class="batch-result-summary"></span>
+            <button type="button" id="closeUploadBannerBtn" class="btn-text-close">收起</button>
+          </div>
+          <ul id="uploadFailureList" class="batch-failure-list" hidden></ul>
+        </div>
+      </section>
+
+      <!-- 高对比 4 格财务核心指标卡 -->
+      <section class="kpi-grid" aria-label="核心对账指标">
+        <div class="kpi-card">
+          <div class="kpi-label">筛选单据总数</div>
+          <div class="kpi-number num-font" id="sumTotalCount">0</div>
+          <div class="kpi-meta num-font">
+            <span class="kpi-dot-green">绿灯 <b id="sumGreenCount">0</b></span>
+            <span class="kpi-sep">/</span>
+            <span class="kpi-dot-yellow">黄灯 <b id="sumYellowCount">0</b></span>
+            <span class="kpi-sep">/</span>
+            <span class="kpi-dot-red">红灯 <b id="sumRedCount">0</b></span>
+          </div>
+        </div>
+
+        <div class="kpi-card" id="kpiPendingCard">
+          <div class="kpi-label">待人工审核</div>
+          <div class="kpi-number num-font" id="sumPendingCount">0</div>
+          <div class="kpi-meta">需核对错账、涂改遮挡或重单</div>
+        </div>
+
+        <div class="kpi-card kpi-card-primary">
+          <div class="kpi-label">已核准入账总额 (元)</div>
+          <div class="kpi-number kpi-number-lg num-font" id="sumConfirmedAmount">0.00</div>
+          <div class="kpi-meta">已确认与自动放行总额</div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">当前筛选总额 (元)</div>
+          <div class="kpi-number kpi-number-lg num-font" id="sumAllAmount">0.00</div>
+          <div class="kpi-meta">包含待审核单据在内的账面合计</div>
+        </div>
+      </section>
+
+      <!-- 精简整合的筛选工具栏 -->
+      <section class="filter-bar">
+        <div class="filter-bar-left">
+          <div class="segmented" role="radiogroup" aria-label="日期筛选维度">
+            <button type="button" class="seg-btn active" data-date-field="uploaded_at">
+              按上传时间
+            </button>
+            <button type="button" class="seg-btn" data-date-field="document_date">
+              按单据日期
+            </button>
+          </div>
+
+          <div class="preset-pills" id="datePresetGroup">
+            <button type="button" class="pill-btn active" data-preset="all">全部</button>
+            <button type="button" class="pill-btn" data-preset="today">今天</button>
+            <button type="button" class="pill-btn" data-preset="last7">近7天</button>
+            <button type="button" class="pill-btn" data-preset="last30">近30天</button>
+            <button type="button" class="pill-btn" data-preset="month">本月</button>
+          </div>
+
+          <div class="date-range-group">
+            <input type="date" id="startDateInput" class="input-base input-date num-font" aria-label="开始日期" />
+            <span class="range-sep">至</span>
+            <input type="date" id="endDateInput" class="input-base input-date num-font" aria-label="结束日期" />
+          </div>
+        </div>
+
+        <div class="filter-bar-right">
+          <select id="statusSelect" class="input-base select-base" aria-label="按状态灯筛选">
+            <option value="">全部状态灯</option>
+            <option value="RED">🔴 仅看红灯错账</option>
+            <option value="YELLOW">🟡 仅看黄灯风控</option>
+            <option value="GREEN">🟢 仅看绿灯无异常</option>
+          </select>
+
+          <div class="search-box">
+            <input
+              type="search"
+              id="keywordInput"
+              class="input-base input-search"
+              placeholder="搜索客户、供应商、单号…"
+            />
+          </div>
+
+          <button type="button" id="resetFilterBtn" class="btn btn-ghost">
+            重置筛选
+          </button>
+        </div>
+      </section>
+
+      <!-- 主表格卡片（含顶部工作流状态分组 Tab） -->
+      <section class="table-card">
+        <div class="workflow-tabs-bar" role="tablist" aria-label="审核工作流分组">
+          <button type="button" class="wf-tab active" data-wf-tab="all" role="tab">
+            <span>全部单据</span>
+            <span class="wf-tab-count num-font" id="tabCountAll">0</span>
+          </button>
+          <button type="button" class="wf-tab" data-wf-tab="pending" role="tab">
+            <span>待我审核</span>
+            <span class="wf-tab-count wf-count-alert num-font" id="tabCountPending">0</span>
+          </button>
+          <button type="button" class="wf-tab" data-wf-tab="passed" role="tab">
+            <span>已通过 / 已入账</span>
+            <span class="wf-tab-count wf-count-ok num-font" id="tabCountPassed">0</span>
+          </button>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table" id="documentsTable">
+            <thead>
+              <tr>
+                <th style="width: 108px;">核账状态</th>
+                <th style="width: 164px;">审核状态</th>
+                <th>客户与核账摘要</th>
+                <th style="width: 156px;">送货单号</th>
+                <th style="width: 112px;">单据日期</th>
+                <th style="width: 146px;">上传时间</th>
+                <th class="col-num" style="width: 136px;">单据金额 (元)</th>
+                <th class="col-actions" style="width: 152px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="documentsTbody"></tbody>
+          </table>
+        </div>
+
+        <div id="emptyState" class="empty-state" hidden>
+          <div class="empty-title" id="emptyStateTitle">暂无送货单记录</div>
+          <div class="empty-desc" id="emptyStateDesc">
+            点击右上角「+ 上传送货单」或直接把图片拖进窗口，即可自动识别明细并完成核账。
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ======================= 视图 2：全屏锁定「左图右表」复核工作台 ======================= -->
+  <div id="workbenchView" class="workbench-shell" hidden>
+    <!-- 永远固定可见的审核顶栏 -->
+    <header class="wb-topbar">
+      <div class="wb-topbar-left">
+        <button type="button" id="backToListBtn" class="btn btn-secondary btn-sm">
+          ← 返回列表
+        </button>
+
+        <div class="wb-title-block">
+          <span class="wb-primary-title" id="wbTitlePrimary">-</span>
+          <span class="wb-sub-title num-font" id="wbTitleSub"></span>
+        </div>
+
+        <!-- 大号醒目当前审核印章 -->
+        <span id="wbAuditStamp" class="audit-stamp">-</span>
+        <span id="wbLightPill" class="status-pill">-</span>
+        <span id="wbEditedBadge" class="subtle-badge" hidden>已人工改数</span>
+      </div>
+
+      <div class="wb-topbar-right">
+        <!-- 低调灰底处理信息（点击可查看文件名与 Token 明细） -->
+        <div class="telemetry-wrap">
+          <button type="button" id="wbTelemetryBtn" class="telemetry-chip num-font">
+            1轮 · 0.0s
+          </button>
+          <div id="wbTelemetryPopover" class="telemetry-popover" hidden>
+            <div class="pop-row"><span>原始文件：</span><strong id="popFilename">-</strong></div>
+            <div class="pop-row"><span>识别轮次：</span><strong id="popRounds" class="num-font">-</strong></div>
+            <div class="pop-row"><span>处理耗时：</span><strong id="popElapsed" class="num-font">-</strong></div>
+            <div class="pop-row"><span>Token 用量：</span><strong id="popTokens" class="num-font">-</strong></div>
+          </div>
+        </div>
+
+        <div class="wb-nav-controls">
+          <span id="wbPositionText" class="wb-pos-label num-font">0 / 0</span>
+          <button type="button" id="prevDocBtn" class="btn btn-secondary btn-sm">上一张</button>
+          <button type="button" id="nextDocBtn" class="btn btn-secondary btn-sm">下一张</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 左右双栏（内部各自独立约束，绝不出现双滚动条） -->
+    <div class="wb-split">
+      <!-- 左侧：原图审阅区（柔和深炭灰 #1E293B） -->
+      <section class="wb-left-pane" aria-label="送货单原图审阅区">
+        <div id="imageViewport" class="image-viewport">
+          <img
+            id="previewImage"
+            class="preview-image"
+            alt="送货单原图"
+            draggable="false"
+          />
+        </div>
+
+        <div class="viewer-capsule">
+          <button type="button" id="zoomOutBtn" class="viewer-btn" aria-label="缩小">−</button>
+          <span id="zoomPercentText" class="viewer-zoom-readout num-font">100%</span>
+          <button type="button" id="zoomInBtn" class="viewer-btn" aria-label="放大">+</button>
+          <span class="viewer-sep"></span>
+          <button type="button" id="rotateRightBtn" class="viewer-btn">旋转</button>
+          <button type="button" id="resetViewBtn" class="viewer-btn">重置</button>
+        </div>
+      </section>
+
+      <!-- 右侧：强对比诊断卡片 + 可编辑核账表单 + 固定底栏 -->
+      <section class="wb-right-pane" aria-label="核账诊断与表单区">
+        <div class="wb-form-scroll" id="wbFormScroll">
+          <!-- 1. 顶部强对比异常诊断区（支持点击平滑滚动并脉冲聚焦到问题格） -->
+          <div id="diagnosticContainer" class="diagnostic-zone"></div>
+
+          <!-- 2. 单据抬头表单 -->
+          <div class="form-card">
+            <div class="card-head">
+              <h2 class="card-title">单据抬头</h2>
+            </div>
+            <div class="form-grid-2">
+              <div class="field-box">
+                <label class="field-label" for="fCustomerName">客户 / 收货单位</label>
+                <input
+                  type="text"
+                  id="fCustomerName"
+                  data-field="customer_name"
+                  class="input-base"
+                  placeholder="未填写客户名称"
+                />
+                <div class="field-inline-msg" data-msg-for="customer_name"></div>
+              </div>
+
+              <div class="field-box">
+                <label class="field-label" for="fSupplierName">供应商名称</label>
+                <input
+                  type="text"
+                  id="fSupplierName"
+                  data-field="supplier_name"
+                  class="input-base"
+                  placeholder="选填"
+                />
+                <div class="field-inline-msg" data-msg-for="supplier_name"></div>
+              </div>
+
+              <div class="field-box">
+                <label class="field-label" for="fDocumentDate">单据日期</label>
+                <input
+                  type="text"
+                  id="fDocumentDate"
+                  data-field="document_date"
+                  class="input-base num-font"
+                  placeholder="YYYY-MM-DD"
+                />
+                <div class="field-inline-msg" data-msg-for="document_date"></div>
+              </div>
+
+              <div class="field-box">
+                <label class="field-label" for="fOrderNo">送货单号</label>
+                <input
+                  type="text"
+                  id="fOrderNo"
+                  data-field="order_no"
+                  class="input-base num-font"
+                  placeholder="无单号"
+                />
+                <div class="field-inline-msg" data-msg-for="order_no"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. 商品明细行表格 -->
+          <div class="form-card">
+            <div class="card-head">
+              <h2 class="card-title">商品明细</h2>
+              <button type="button" id="addItemRowBtn" class="btn btn-secondary btn-xs">
+                + 新增明细行
+              </button>
+            </div>
+
+            <div class="items-table-container">
+              <table class="items-table">
+                <thead>
+                  <tr>
+                    <th style="width: 42px; text-align: center;">#</th>
+                    <th>品名 / 规格</th>
+                    <th style="width: 82px;">单位</th>
+                    <th class="col-num" style="width: 98px;">数量</th>
+                    <th class="col-num" style="width: 112px;">单价</th>
+                    <th class="col-num" style="width: 128px;">小计金额</th>
+                    <th style="width: 40px;"></th>
+                  </tr>
+                </thead>
+                <tbody id="editItemsTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 4. 紧凑两列底部汇总（小写合计旁直接内联对照「明细加总」） -->
+          <div class="form-card">
+            <div class="card-head">
+              <h2 class="card-title">底部金额汇总</h2>
+            </div>
+
+            <div class="summary-grid-2">
+              <div class="field-box">
+                <div class="field-label-row">
+                  <label class="field-label" for="fTotalWords">大写合计金额</label>
+                  <span id="parsedWordsHint" class="inline-calc-hint num-font"></span>
+                </div>
+                <input
+                  type="text"
+                  id="fTotalWords"
+                  data-field="total_amount_words"
+                  class="input-base"
+                  placeholder="原单大写金额（无则留空）"
+                />
+                <div class="field-inline-msg" data-msg-for="total_amount_words"></div>
+              </div>
+
+              <div class="field-box">
+                <div class="field-label-row">
+                  <label class="field-label" for="fTotalFigures">单据小写合计 (元)</label>
+                  <span id="itemsSumCompareLine" class="items-sum-compare num-font"></span>
+                </div>
+                <input
+                  type="text"
+                  id="fTotalFigures"
+                  data-field="total_amount_figures"
+                  class="input-base input-num input-total-amount num-font"
+                  placeholder="0.00"
+                />
+                <div class="field-inline-msg" data-msg-for="total_amount_figures"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. 人工修改留痕折叠区 -->
+          <details id="editDiffPanel" class="form-card diff-card" hidden>
+            <summary class="diff-card-summary">
+              <span>人工修改留痕记录（与原始识别值对照）</span>
+              <span id="editDiffCountBadge" class="subtle-badge num-font">0 处改动</span>
+            </summary>
+            <div class="diff-card-body">
+              <table class="diff-table">
+                <thead>
+                  <tr>
+                    <th style="width: 34%;">改动字段</th>
+                    <th style="width: 33%;">原单初始识别</th>
+                    <th style="width: 33%;">人工修正后</th>
+                  </tr>
+                </thead>
+                <tbody id="editDiffTbody"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+
+        <!-- 永远固定在右侧底部的审核操作栏 -->
+        <footer class="wb-footer">
+          <div class="wb-footer-left">
+            <button type="button" id="resetFormBtn" class="btn btn-ghost" hidden>
+              放弃未保存修改
+            </button>
+            <span id="revalStateText" class="reval-hint"></span>
+          </div>
+
+          <div class="wb-footer-right">
+            <button type="button" id="nextPendingBtn" class="btn btn-next-pending" hidden>
+              处理下一张待审单 →
+            </button>
+            <button type="button" id="saveDraftBtn" class="btn btn-secondary" hidden>
+              仅存草稿
+            </button>
+            <button type="button" id="confirmLedgerBtn" class="btn btn-approve">
+              ✓ 确认通过并入账
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>
+  </div>
+
+  <!-- 二次确认对话框 -->
+  <div id="confirmModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+      <h3 id="confirmModalTitle" class="modal-title">请确认操作</h3>
+      <p id="confirmModalMessage" class="modal-message"></p>
+      <div class="modal-actions">
+        <button type="button" id="confirmModalCancelBtn" class="btn btn-secondary">取消</button>
+        <button type="button" id="confirmModalOkBtn" class="btn btn-primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 顶部居中醒目通知 Toast -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js?v=20261230"></script>
+</body>
+</html>
